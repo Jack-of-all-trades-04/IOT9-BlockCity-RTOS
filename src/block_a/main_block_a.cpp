@@ -11,9 +11,7 @@
 #include <WiFiClientSecure.h>
 
 #if ENABLE_BLE_MAYOR_BOOST
-#include <BLEAdvertisedDevice.h>
-#include <BLEDevice.h>
-#include <BLEScan.h>
+#include <NimBLEDevice.h>  // NimBLE: ~50 KB less heap than Bluedroid (needed alongside mesh + Wi-Fi)
 #endif
 
 #include "city_logic.h"
@@ -49,6 +47,9 @@ static QueueHandle_t visionQueue = nullptr;            // [MODUL 3] Queues
 static QueueHandle_t meshRxQueue = nullptr;
 static QueueHandle_t meshTxQueue = nullptr;
 static QueueHandle_t supabaseQueue = nullptr;
+// Heap is tight with mesh + Wi-Fi AP/STA. A TLS handshake (~40 KB) and the BLE
+// host stack (~20 KB) can't both be resident, so they take turns via this mutex.
+static SemaphoreHandle_t radioHeapMutex = nullptr;
 static TimerHandle_t hourTimer = nullptr;              // [MODUL 5] Dynamic Software Timer
 
 // Core Objects
@@ -254,6 +255,11 @@ static void onHourTimer(TimerHandle_t xTimer) {
 // ============================================================================
 // [MODUL 1 & 2] Core 0 Tasks (Mesh Root, HTTP API for CAM & Node-RED, Supabase)
 // ============================================================================
+// Set once mesh.init() has brought up Wi-Fi + the lwIP TCP/IP stack.
+// Any socket user (WebServer, HTTPClient) must wait for this, otherwise lwIP's
+// core-lock mutex is still NULL and xQueueSemaphoreTake() asserts.
+static volatile bool netStackReady = false;
+
 static void taskNetworkMesh(void* pv) {
     (void)pv;
     mesh.setDebugMsgTypes(ERROR | STARTUP);
@@ -261,6 +267,7 @@ static void taskNetworkMesh(void* pv) {
     mesh.stationManual(WIFI_SSID, WIFI_PASSWORD);
     mesh.setRoot(true);
     mesh.setContainsRoot(true);
+    netStackReady = true;
 
     mesh.onReceive([](uint32_t from, String& msg) {
         MeshMessage item{};
@@ -433,6 +440,7 @@ static void taskHttpApi(void* pv) {
     masterHttpServer.on("/api/state", HTTP_OPTIONS, handleOptions);
     masterHttpServer.on("/api/vision", HTTP_OPTIONS, handleOptions);
     masterHttpServer.on("/api/command", HTTP_OPTIONS, handleOptions);
+    while (!netStackReady) vTaskDelay(pdMS_TO_TICKS(50));
     masterHttpServer.begin();
     Serial.printf("[HTTP] Master API listening on port %d\n", MASTER_HTTP_PORT);
 
@@ -448,6 +456,8 @@ static void taskSupabaseCloud(void* pv) {
     for (;;) {
         if (xQueueReceive(supabaseQueue, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
             if (WiFi.status() == WL_CONNECTED && strstr(SUPABASE_URL, "YOUR-PROJECT") == nullptr) {
+                xSemaphoreTake(radioHeapMutex, portMAX_DELAY);
+                {
                 WiFiClientSecure client;
                 client.setInsecure();
                 HTTPClient http;
@@ -462,10 +472,21 @@ static void taskSupabaseCloud(void* pv) {
                     }
                     http.addHeader("Prefer", "return=minimal");
                     int code = http.POST(job.body);
-                    Serial.printf("[SUPABASE] POST %s -> %d\n",
-                                  job.isEvent ? "event" : "telemetry", code);
+                    if (code > 0) {
+                        Serial.printf("[SUPABASE] POST %s -> %d (heap %u)\n",
+                                      job.isEvent ? "event" : "telemetry", code, (unsigned)ESP.getFreeHeap());
+                    } else {
+                        char tlsErr[96] = {0};
+                        int e = client.lastError(tlsErr, sizeof(tlsErr));
+                        Serial.printf("[SUPABASE] POST %s failed: %s | tls %d %s | heap %u\n",
+                                      job.isEvent ? "event" : "telemetry",
+                                      http.errorToString(code).c_str(), e, tlsErr,
+                                      (unsigned)ESP.getFreeHeap());
+                    }
                     http.end();
                 }
+                }  // client destroyed here -> TLS buffers freed before BLE may run
+                xSemaphoreGive(radioHeapMutex);
             }
         }
     }
@@ -587,25 +608,34 @@ static void taskSensorLandA(void* pv) {
 // [MODUL 6] BLE Mayor Proximity Scanner (+10% Income Bonus)
 static void taskBleMayor(void* pv) {
     (void)pv;
-    BLEDevice::init("BlockCity-Master");
-    BLEScan* pScan = BLEDevice::getScan();
-    pScan->setActiveScan(false);
-    pScan->setInterval(100);
-    pScan->setWindow(50);
+    // Wait until mesh/Wi-Fi is fully up; BLE + Wi-Fi init racing on boot corrupts heap.
+    while (!netStackReady) vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(3000));
 
     for (;;) {
-        BLEScanResults* results = pScan->start(2, false);
         bool mayorNear = false;
-        if (results) {
-            for (int i = 0; i < results->getCount(); ++i) {
-                BLEAdvertisedDevice dev = results->getDevice(i);
-                if (dev.haveName() && dev.getName() == MAYOR_BLE_NAME && dev.getRSSI() > -75) {
+        // BLE is only resident for the ~2 s scan, then fully released so the
+        // Supabase TLS client has enough heap.
+        xSemaphoreTake(radioHeapMutex, portMAX_DELAY);
+        if (NimBLEDevice::init("BlockCity-Master")) {
+            NimBLEScan* pScan = NimBLEDevice::getScan();
+            pScan->setActiveScan(false);
+            pScan->setInterval(100);
+            pScan->setWindow(50);
+            NimBLEScanResults results = pScan->getResults(2000, false);
+            for (int i = 0; i < results.getCount(); ++i) {
+                const NimBLEAdvertisedDevice* dev = results.getDevice(i);
+                if (dev && dev->haveName() && dev->getName() == MAYOR_BLE_NAME && dev->getRSSI() > -75) {
                     mayorNear = true;
                     break;
                 }
             }
+            pScan->clearResults();
+            NimBLEDevice::deinit(true);
+        } else {
+            Serial.printf("[BLE] init failed, free heap %u\n", (unsigned)ESP.getFreeHeap());
         }
-        pScan->clearResults();
+        xSemaphoreGive(radioHeapMutex);
 
         if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
             cityState.mayorOnSite = mayorNear;
@@ -628,11 +658,12 @@ void setup() {
     loadStateFromNvs(cityState);
 
     cityMutex = xSemaphoreCreateMutex();
+    radioHeapMutex = xSemaphoreCreateMutex();
     hourTickSemaphore = xSemaphoreCreateBinary();
     visionQueue = xQueueCreate(8, sizeof(VisionFrameMsg));
-    meshRxQueue = xQueueCreate(16, sizeof(MeshMessage));
-    meshTxQueue = xQueueCreate(16, sizeof(MeshMessage));
-    supabaseQueue = xQueueCreate(12, sizeof(SupabaseJob));
+    meshRxQueue = xQueueCreate(8, sizeof(MeshMessage));
+    meshTxQueue = xQueueCreate(8, sizeof(MeshMessage));
+    supabaseQueue = xQueueCreate(4, sizeof(SupabaseJob));
 
     hourTimer = xTimerCreate("HourTick", pdMS_TO_TICKS(BASE_GAME_HOUR_MS), pdTRUE, nullptr, onHourTimer);
     xTimerStart(hourTimer, 0);
