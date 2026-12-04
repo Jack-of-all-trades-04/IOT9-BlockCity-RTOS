@@ -282,6 +282,12 @@ static void taskNetworkMesh(void* pv) {
 
     for (;;) {
         mesh.update();
+        static bool wifiLogged = false;
+        if (WiFi.status() == WL_CONNECTED && !wifiLogged) {
+            wifiLogged = true;
+            Serial.printf("[NET] Wi-Fi connected! Master API: http://%s:%d/api/state\n",
+                          WiFi.localIP().toString().c_str(), MASTER_HTTP_PORT);
+        }
         MeshMessage out{};
         while (xQueueReceive(meshTxQueue, &out, 0) == pdTRUE) {
             String s(out.payload);
@@ -653,6 +659,11 @@ void setup() {
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     digitalWrite(PIN_STATUS_LED, HIGH);
+#if !ENABLE_SUN_LEDS
+    // Keep postponed wired external LED drivers pulled LOW so they cannot float ON
+    pinMode(25, OUTPUT); digitalWrite(25, LOW);
+    pinMode(26, OUTPUT); digitalWrite(26, LOW);
+#endif
 
     initCityState(cityState);
     loadStateFromNvs(cityState);

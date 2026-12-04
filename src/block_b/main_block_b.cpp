@@ -62,7 +62,8 @@ static void applyPowerProfile(bool unlocked) {
         Serial.println("[LAND_B] UNLOCKED: Full active DHT11 + MQ-02 telemetry.");
     } else {
         // [MODUL 8] Power Management: Modem Power Save while Land B is locked
-        esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+        // Use MIN_MODEM so WIFI_AP_STA scanning does not fail with "not start"
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         digitalWrite(PIN_STATUS_LED, LOW);
         Serial.println("[LAND_B] LOCKED: Power-save standby mode active.");
     }
@@ -73,6 +74,7 @@ static void taskMeshLeaf(void* pv) {
     mesh.setDebugMsgTypes(ERROR | STARTUP);
     mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT);
     mesh.setContainsRoot(true);
+    applyPowerProfile(isLandBUnlocked);
 
     mesh.onReceive([](uint32_t from, String& msg) {
         (void)from;
@@ -168,10 +170,14 @@ void setup() {
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     pinMode(PIN_WAKE_BTN, INPUT_PULLUP);
+#if !ENABLE_SUN_LEDS
+    // Keep postponed wired external LED drivers pulled LOW so they cannot float ON
+    pinMode(25, OUTPUT); digitalWrite(25, LOW);
+    pinMode(26, OUTPUT); digitalWrite(26, LOW);
+#endif
 
     stateMutex = xSemaphoreCreateMutex();
     isLandBUnlocked = loadUnlockState();
-    applyPowerProfile(isLandBUnlocked);
 
     xTaskCreatePinnedToCore(taskMeshLeaf,    "MeshLeaf", 6144, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(taskSensorLandB, "SensorB",  4096, nullptr, 2, nullptr, 1);
