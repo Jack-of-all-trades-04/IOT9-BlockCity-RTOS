@@ -15,7 +15,7 @@
 #define USE_EDGE_IMPULSE_FOMO 1
 
 #define FOMO_CONFIDENCE_THRESHOLD    0.55f
-#define VISION_SCAN_INTERVAL_MS      1500
-#define CAM_SOFT_FILL_DUTY           0     // 0 avoids center glare on white baseplate; tunable via /flash
+#define VISION_SCAN_INTERVAL_MS      200
+#define CAM_SOFT_FILL_DUTY           25    // ~10% soft flash ON after boot; tunable via /flash?duty=0..255
 #define CAM_FLASH_LEDC_CHANNEL       7     // Isolated from OV2640 XCLK (LEDC channel 0)
 #define DISABLE_BROWNOUT_DETECTOR    1     // Prevents 2s USB brownout boot-loops on ESP32-CAM-MB

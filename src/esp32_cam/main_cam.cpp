@@ -173,7 +173,7 @@ static void handleRoot() {
   <div class="controls">
     <button onclick="refreshImg()">Refresh Frame + Detections</button>
     <a class="btn" id="dl" href="/capture.jpg" download="blockcity_sample.jpg">Download Sample JPEG</a>
-    <label>Flash Fill LED: <input type="range" min="0" max="64" value="0" onchange="fetch('/flash?duty='+this.value)"></label>
+    <label>Flash Fill LED (<span id="fval">25</span>/255): <input type="range" min="0" max="255" value="25" oninput="document.getElementById('fval').textContent=this.value" onchange="fetch('/flash?duty='+this.value)"></label>
   </div>
   <pre id="det">Loading FOMO detections...</pre>
   <script>
