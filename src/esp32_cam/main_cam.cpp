@@ -123,7 +123,16 @@ static void postVisionFrame(const VisionDetection* objs, int count, uint32_t tim
         xSemaphoreGive(camMutex);
     }
 
-    if (WiFi.status() != WL_CONNECTED) return;
+    if (WiFi.status() != WL_CONNECTED) {
+        static uint32_t lastReconnectMs = 0;
+        if (millis() - lastReconnectMs > 10000) {
+            lastReconnectMs = millis();
+            Serial.printf("[CAM] Wi-Fi not connected (SSID=%s); skipping POST to %s:%d, reconnecting...\n",
+                          WIFI_SSID, MASTER_HTTP_HOST, MASTER_HTTP_PORT);
+            WiFi.reconnect();
+        }
+        return;
+    }
 
     HTTPClient http;
     String url = String("http://") + MASTER_HTTP_HOST + ":" + String(MASTER_HTTP_PORT) + "/api/vision";
@@ -341,6 +350,7 @@ void setup() {
     ledcWrite(CAM_FLASH_LED, 0);
 
     WiFi.persistent(false);
+    WiFi.setAutoReconnect(true);
     WiFi.mode(WIFI_STA);
     WiFi.setTxPower(WIFI_POWER_11dBm);
     delay(200);

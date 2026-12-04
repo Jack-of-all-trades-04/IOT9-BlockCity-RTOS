@@ -56,23 +56,25 @@ static void sendHelloExpansion() {
 }
 
 static void applyPowerProfile(bool unlocked) {
+    // Keep WIFI_PS_NONE so WIFI_AP_STA background mesh scanning never aborts
+    esp_wifi_set_ps(WIFI_PS_NONE);
     if (unlocked) {
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        setCpuFrequencyMhz(240);
         digitalWrite(PIN_STATUS_LED, HIGH);
-        Serial.println("[LAND_B] UNLOCKED: Full active DHT11 + MQ-02 telemetry.");
+        Serial.println("[LAND_B] UNLOCKED: Active mode (CPU 240MHz, DHT11 + MQ-02 live).");
     } else {
-        // [MODUL 8] Power Management: Modem Power Save while Land B is locked
-        // Use MIN_MODEM so WIFI_AP_STA scanning does not fail with "not start"
-        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        // [MODUL 8] Power Management: Dynamic CPU frequency scaling + sensor standby
+        setCpuFrequencyMhz(80);
         digitalWrite(PIN_STATUS_LED, LOW);
-        Serial.println("[LAND_B] LOCKED: Power-save standby mode active.");
+        Serial.println("[LAND_B] LOCKED: Power-save standby (CPU 80MHz).");
     }
 }
 
 static void taskMeshLeaf(void* pv) {
     (void)pv;
     mesh.setDebugMsgTypes(ERROR | STARTUP);
-    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT);
+    // Channel 0 = auto-detect root mesh channel across router channels 1..13
+    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_AP_STA, 0);
     mesh.setContainsRoot(true);
     applyPowerProfile(isLandBUnlocked);
 
