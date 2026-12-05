@@ -1,8 +1,10 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "soc/rtc_cntl_reg.h"
@@ -25,11 +27,36 @@
 // ============================================================================
 
 static WebServer camServer(80);
+static WiFiUDP discoveryUdp;
+static constexpr uint16_t DISCOVERY_UDP_PORT = 4210;
+static char masterHost[40] = MASTER_HTTP_HOST;
+static uint16_t masterPort = MASTER_HTTP_PORT;
 static SemaphoreHandle_t camMutex = nullptr;
+#if USE_TWO_FRAME_FILTER
 static TwoFrameFilter frameFilter;
+#endif
 static String lastDetectionsJson = "{\"objects\":[],\"timingMs\":0}";
 static uint8_t softFillDuty = CAM_SOFT_FILL_DUTY;
 static bool cameraReady = false;
+
+static void checkMasterDiscovery() {
+    int pktSize = discoveryUdp.parsePacket();
+    if (pktSize > 0 && pktSize < 64) {
+        char buf[64];
+        int n = discoveryUdp.read(buf, sizeof(buf) - 1);
+        buf[n > 0 ? n : 0] = '\0';
+        if (strncmp(buf, "BLOCKCITY_MASTER:", 17) == 0) {
+            uint16_t newPort = static_cast<uint16_t>(atoi(buf + 17));
+            if (newPort == 0) newPort = MASTER_HTTP_PORT;
+            String newIp = discoveryUdp.remoteIP().toString();
+            if (newIp != masterHost || newPort != masterPort) {
+                snprintf(masterHost, sizeof(masterHost), "%s", newIp.c_str());
+                masterPort = newPort;
+                Serial.printf("[CAM] Auto-discovered ESP32-1 Master at http://%s:%u\n", masterHost, masterPort);
+            }
+        }
+    }
+}
 
 #if USE_EDGE_IMPULSE_FOMO
 static uint8_t* eiRgbBuf = nullptr;
@@ -127,21 +154,31 @@ static void postVisionFrame(const VisionDetection* objs, int count, uint32_t tim
         static uint32_t lastReconnectMs = 0;
         if (millis() - lastReconnectMs > 10000) {
             lastReconnectMs = millis();
-            Serial.printf("[CAM] Wi-Fi not connected (SSID=%s); skipping POST to %s:%d, reconnecting...\n",
-                          WIFI_SSID, MASTER_HTTP_HOST, MASTER_HTTP_PORT);
+            Serial.printf("[CAM] Wi-Fi not connected (SSID=%s); skipping POST to %s:%u, reconnecting...\n",
+                          WIFI_SSID, masterHost, masterPort);
             WiFi.reconnect();
         }
         return;
     }
 
+    checkMasterDiscovery();
+
     HTTPClient http;
-    String url = String("http://") + MASTER_HTTP_HOST + ":" + String(MASTER_HTTP_PORT) + "/api/vision";
+    String url = String("http://") + masterHost + ":" + String(masterPort) + "/api/vision";
     http.begin(url);
-    http.setTimeout(1500);
+    http.setConnectTimeout(3000);
+    http.setTimeout(4000);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(payload);
-    Serial.printf("[CAM] POST %d objs (%lums) -> HTTP %d\n",
-                  count, static_cast<unsigned long>(timingMs), code);
+    if (code <= 0) {
+        IPAddress mdnsIp = MDNS.queryHost("blockcity", 800);
+        if (mdnsIp != IPAddress(0, 0, 0, 0) && mdnsIp.toString() != masterHost) {
+            snprintf(masterHost, sizeof(masterHost), "%s", mdnsIp.toString().c_str());
+            Serial.printf("[CAM] Updated Master IP via mDNS: http://%s:%u\n", masterHost, masterPort);
+        }
+    }
+    Serial.printf("[CAM] POST %d objs to %s:%u (%lums) -> HTTP %d\n",
+                  count, masterHost, masterPort, static_cast<unsigned long>(timingMs), code);
     http.end();
 }
 
@@ -173,7 +210,7 @@ static void handleRoot() {
   <div class="controls">
     <button onclick="refreshImg()">Refresh Frame + Detections</button>
     <a class="btn" id="dl" href="/capture.jpg" download="blockcity_sample.jpg">Download Sample JPEG</a>
-    <label>Flash Fill LED (<span id="fval">25</span>/255): <input type="range" min="0" max="255" value="25" oninput="document.getElementById('fval').textContent=this.value" onchange="fetch('/flash?duty='+this.value)"></label>
+    <label>Flash Fill LED (<span id="fval">12</span>/255): <input type="range" min="0" max="255" value="12" oninput="document.getElementById('fval').textContent=this.value" onchange="fetch('/flash?duty='+this.value)"></label>
   </div>
   <pre id="det">Loading FOMO detections...</pre>
   <script>
@@ -254,6 +291,7 @@ static void handleInject() {
 static void taskWebServer(void* pv) {
     (void)pv;
     for (;;) {
+        checkMasterDiscovery();
         camServer.handleClient();
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -307,6 +345,10 @@ static void taskVisionInference(void* pv) {
                     timingMs = static_cast<uint32_t>(result.timing.dsp + result.timing.classification);
                     for (size_t ix = 0; ix < result.bounding_boxes_count && rawCount < MAX_BUILDINGS; ix++) {
                         auto bb = result.bounding_boxes[ix];
+                        if (bb.value >= 0.30f) {
+                            Serial.printf("[FOMO-RAW] %s (%.2f) x=%u y=%u w=%u h=%u\n",
+                                          bb.label, bb.value, bb.x, bb.y, bb.width, bb.height);
+                        }
                         if (bb.value < FOMO_CONFIDENCE_THRESHOLD) continue;
                         float cx = (bb.x + bb.width * 0.5f) / EI_CLASSIFIER_INPUT_WIDTH;
                         float cy = (bb.y + bb.height * 0.5f) / EI_CLASSIFIER_INPUT_HEIGHT;
@@ -314,14 +356,17 @@ static void taskVisionInference(void* pv) {
                         BuildingType bt = buildingNameToType(bb.label);
                         if (bt != BLDG_NONE && mapNormToGrid(cx, cy, gx, gy)) {
                             raw[rawCount++] = {bt, gx, gy, bb.value};
-                            Serial.printf("[FOMO] %s (%.2f) -> (%u,%u)\n", bb.label, bb.value, gx, gy);
                         }
                     }
                 }
 
                 int dedupCount = deduplicateDetections(raw, rawCount, dedup, MAX_BUILDINGS);
+#if USE_TWO_FRAME_FILTER
                 int stableCount = frameFilter.filter(dedup, dedupCount, stable, MAX_BUILDINGS);
                 postVisionFrame(stable, stableCount, timingMs);
+#else
+                postVisionFrame(dedup, dedupCount, timingMs);
+#endif
             }
         }
         vTaskDelay(pdMS_TO_TICKS(VISION_SCAN_INTERVAL_MS));
@@ -352,7 +397,7 @@ void setup() {
     WiFi.persistent(false);
     WiFi.setAutoReconnect(true);
     WiFi.mode(WIFI_STA);
-    WiFi.setTxPower(WIFI_POWER_11dBm);
+    WiFi.setTxPower(WIFI_POWER_17dBm);
     delay(200);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     Serial.printf("[CAM] Connecting to Wi-Fi %s", WIFI_SSID);
@@ -364,6 +409,13 @@ void setup() {
     Serial.println();
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("[CAM] IP: http://%s/\n", WiFi.localIP().toString().c_str());
+        MDNS.begin("blockcity-cam");
+        discoveryUdp.begin(DISCOVERY_UDP_PORT);
+        IPAddress mdnsIp = MDNS.queryHost("blockcity", 1000);
+        if (mdnsIp != IPAddress(0, 0, 0, 0)) {
+            snprintf(masterHost, sizeof(masterHost), "%s", mdnsIp.toString().c_str());
+            Serial.printf("[CAM] Resolved blockcity.local -> %s\n", masterHost);
+        }
     } else {
         Serial.println("[CAM] Wi-Fi timeout — check secrets.h");
     }

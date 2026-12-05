@@ -4,11 +4,13 @@
 #include <AlteriomPainlessMesh.h>
 #include <ArduinoJson.h>
 #include <DHT.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <WiFiUdp.h>
 
 #if ENABLE_BLE_MAYOR_BOOST
 #include <NimBLEDevice.h>  // NimBLE: ~50 KB less heap than Bluedroid (needed alongside mesh + Wi-Fi)
@@ -56,6 +58,8 @@ static TimerHandle_t hourTimer = nullptr;              // [MODUL 5] Dynamic Soft
 static Scheduler userScheduler;
 static painlessMesh mesh;                              // [MODUL 10] ESP-MESH Root
 static WebServer masterHttpServer(MASTER_HTTP_PORT);   // [MODUL 7 & 9] HTTP REST for CAM & Node-RED
+static WiFiUDP discoveryUdp;
+static constexpr uint16_t DISCOVERY_UDP_PORT = 4210;
 static DHT dhtLandA(PIN_DHT, DHT11);
 static Preferences prefs;
 static CityState cityState;
@@ -283,10 +287,23 @@ static void taskNetworkMesh(void* pv) {
     for (;;) {
         mesh.update();
         static bool wifiLogged = false;
-        if (WiFi.status() == WL_CONNECTED && !wifiLogged) {
-            wifiLogged = true;
-            Serial.printf("[NET] Wi-Fi connected! Master API: http://%s:%d/api/state\n",
-                          WiFi.localIP().toString().c_str(), MASTER_HTTP_PORT);
+        static uint32_t lastBeaconMs = 0;
+        if (WiFi.status() == WL_CONNECTED) {
+            if (!wifiLogged) {
+                wifiLogged = true;
+                Serial.printf("[NET] Wi-Fi connected! Master API: http://%s:%d/api/state\n",
+                              WiFi.localIP().toString().c_str(), MASTER_HTTP_PORT);
+                if (MDNS.begin("blockcity")) {
+                    MDNS.addService("http", "tcp", MASTER_HTTP_PORT);
+                    Serial.println("[NET] mDNS active: http://blockcity.local:8080/api/state");
+                }
+            }
+            if (millis() - lastBeaconMs >= 3000) {
+                lastBeaconMs = millis();
+                discoveryUdp.beginPacket(IPAddress(255, 255, 255, 255), DISCOVERY_UDP_PORT);
+                discoveryUdp.printf("BLOCKCITY_MASTER:%d", MASTER_HTTP_PORT);
+                discoveryUdp.endPacket();
+            }
         }
         MeshMessage out{};
         while (xQueueReceive(meshTxQueue, &out, 0) == pdTRUE) {
@@ -452,7 +469,7 @@ static void taskHttpApi(void* pv) {
 
     for (;;) {
         masterHttpServer.handleClient();
-        vTaskDelay(pdMS_TO_TICKS(15));
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
 
@@ -466,11 +483,12 @@ static void taskSupabaseCloud(void* pv) {
                 {
                 WiFiClientSecure client;
                 client.setInsecure();
+                client.setTimeout(8);
                 HTTPClient http;
                 String endpoint = String(SUPABASE_URL) +
                                   (job.isEvent ? "/rest/v1/building_events" : "/rest/v1/city_telemetry");
                 if (http.begin(client, endpoint)) {
-                    http.setTimeout(3500);
+                    http.setTimeout(8000);
                     http.addHeader("Content-Type", "application/json");
                     http.addHeader("apikey", SUPABASE_ANON_KEY);
                     if (strncmp(SUPABASE_ANON_KEY, "eyJ", 3) == 0) {
@@ -512,10 +530,7 @@ static void taskCityEngine(void* pv) {
         // 1. Reconcile incoming ESP32-CAM 22x23 object frames [MODUL 3]
         while (xQueueReceive(visionQueue, &vFrame, 0) == pdTRUE) {
             if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-                int chg = reconcileVisionFrame(cityState, vFrame.objs, vFrame.count);
-                if (chg > 0) {
-                    saveStateToNvs(cityState);
-                }
+                reconcileVisionFrame(cityState, vFrame.objs, vFrame.count);
                 xSemaphoreGive(cityMutex);
             }
         }
@@ -591,10 +606,20 @@ static uint16_t readAdcAveraged(uint8_t pin) {
 
 static void taskSensorLandA(void* pv) {
     (void)pv;
-    dhtLandA.begin();
+    pinMode(PIN_DHT, INPUT_PULLUP);
+    dhtLandA.begin(60);
+    uint32_t lastDiagMs = 0;
+
     for (;;) {
-        float t = dhtLandA.readTemperature();
-        float h = dhtLandA.readHumidity();
+        float t = NAN;
+        float h = NAN;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            t = dhtLandA.readTemperature();
+            h = dhtLandA.readHumidity();
+            if (!isnan(t) && !isnan(h)) break;
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+
         uint16_t mqRaw = readAdcAveraged(PIN_MQ_AO);
         float mqPol = (mqRaw / 4095.0f) * 120.0f; // MQ-02 0..120 baseline pollution
 
@@ -605,6 +630,16 @@ static void taskSensorLandA(void* pv) {
             cityState.landA.mqPollution = mqPol;
             cityState.landA.valid = true;
             xSemaphoreGive(cityMutex);
+        }
+
+        if (millis() - lastDiagMs >= 10000) {
+            lastDiagMs = millis();
+            if (isnan(t) || isnan(h)) {
+                Serial.printf("[SENSOR_A] WARN: DHT11 returned NaN on GPIO%d (check DATA/3.3V/GND); MQ=%u ADC\n",
+                              PIN_DHT, mqRaw);
+            } else {
+                Serial.printf("[SENSOR_A] DHT11 OK: %.1fC %.0f%% | MQ=%u ADC\n", t, h, mqRaw);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(SENSOR_POLL_MS));
     }
@@ -626,9 +661,9 @@ static void taskBleMayor(void* pv) {
         if (NimBLEDevice::init("BlockCity-Master")) {
             NimBLEScan* pScan = NimBLEDevice::getScan();
             pScan->setActiveScan(false);
-            pScan->setInterval(100);
-            pScan->setWindow(50);
-            NimBLEScanResults results = pScan->getResults(2000, false);
+            pScan->setInterval(160);
+            pScan->setWindow(40);
+            NimBLEScanResults results = pScan->getResults(1000, false);
             for (int i = 0; i < results.getCount(); ++i) {
                 const NimBLEAdvertisedDevice* dev = results.getDevice(i);
                 if (dev && dev->haveName() && dev->getName() == MAYOR_BLE_NAME && dev->getRSSI() > -75) {
@@ -647,7 +682,7 @@ static void taskBleMayor(void* pv) {
             cityState.mayorOnSite = mayorNear;
             xSemaphoreGive(cityMutex);
         }
-        vTaskDelay(pdMS_TO_TICKS(18000));
+        vTaskDelay(pdMS_TO_TICKS(45000));
     }
 }
 #endif
@@ -656,6 +691,19 @@ void setup() {
     Serial.begin(115200);
     delay(300);
     Serial.println("\n=== BlockCity RTOS v2: ESP32-1 (Land A Master, Node-RED GW) ===");
+
+    pinMode(PIN_DHT, INPUT_PULLUP);
+    dhtLandA.begin(60);
+    delay(1200);
+    {
+        float bt = dhtLandA.readTemperature();
+        float bh = dhtLandA.readHumidity();
+        if (isnan(bt) || isnan(bh)) {
+            Serial.printf("[BOOT_DHT11_A] NaN on GPIO%d before Wi-Fi/Mesh (check wiring or pull-up).\n", PIN_DHT);
+        } else {
+            Serial.printf("[BOOT_DHT11_A] OK: Temp=%.1fC Hum=%.0f%%\n", bt, bh);
+        }
+    }
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     digitalWrite(PIN_STATUS_LED, HIGH);

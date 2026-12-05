@@ -123,14 +123,31 @@ static void taskMeshLeaf(void* pv) {
 
 static void taskSensorLandB(void* pv) {
     (void)pv;
-    dhtLandB.begin();
+    pinMode(PIN_DHT, INPUT_PULLUP);
+    dhtLandB.begin(60);
+    uint32_t lastDiagMs = 0;
 
     for (;;) {
         if (isLandBUnlocked) {
-            float t = dhtLandB.readTemperature();
-            float h = dhtLandB.readHumidity();
+            float t = NAN;
+            float h = NAN;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                t = dhtLandB.readTemperature();
+                h = dhtLandB.readHumidity();
+                if (!isnan(t) && !isnan(h)) break;
+                vTaskDelay(pdMS_TO_TICKS(250));
+            }
             uint16_t mqRaw = readAdcAveraged(PIN_MQ_AO);
             float mqPol = (mqRaw / 4095.0f) * 120.0f;
+
+            if (millis() - lastDiagMs >= 10000) {
+                lastDiagMs = millis();
+                if (isnan(t) || isnan(h)) {
+                    Serial.printf("[SENSOR_B] WARN: DHT11 NaN on GPIO%d | MQ=%u ADC\n", PIN_DHT, mqRaw);
+                } else {
+                    Serial.printf("[SENSOR_B] DHT11 OK: %.1fC %.0f%% | MQ=%u ADC\n", t, h, mqRaw);
+                }
+            }
 
             JsonDocument doc;
             doc["cmd"] = CMD_TELEMETRY_B;
