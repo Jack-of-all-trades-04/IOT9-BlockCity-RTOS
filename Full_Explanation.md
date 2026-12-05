@@ -56,9 +56,9 @@ Both **ESP32-1 (Land A)** and **ESP32-2 (Land B)** use identical pin assignments
 
 > **Why ADC1 Only?** ESP32 disables ADC2 channels while Wi-Fi / ESP-MESH is active. Placing MQ-02 strictly on `GPIO 34` (`ADC1_CH6`) guarantees clean analog readings at all times.
 
-### 3.2 ESP32-CAM Stability Settings (`platformio.ini`, `fomo_config.h`, `main_cam.cpp`)
-- `monitor_rts = 0` & `monitor_dtr = 0` so ESP32-CAM-MB does not hold `EN` in reset while Serial Monitor is open.
-- `xclk_freq_hz = 10000000`, `PWDN` hardware reset before `esp_camera_init()`, `WiFi.setTxPower(WIFI_POWER_11dBm)`, isolated Flash LED channel (`LEDC_CHANNEL_7`), and `DISABLE_BROWNOUT_DETECTOR 1` to avoid USB boot-loops.
+### 3.2 ESP32-CAM Stability & Vision Settings (`platformio.ini`, `fomo_config.h`, `main_cam.cpp`)
+- `monitor_rts = 0` & `monitor_dtr = 0` globally in `[env]` so ESP32-CAM-MB does not hold `EN` in reset while Serial Monitor is open.
+- `xclk_freq_hz = 10000000`, `PWDN` hardware reset before `esp_camera_init()`, `WiFi.setTxPower(WIFI_POWER_11dBm)`, isolated Flash LED channel (`LEDC_CHANNEL_7` with `CAM_SOFT_FILL_DUTY = 25`), `VISION_SCAN_INTERVAL_MS = 200`, and `DISABLE_BROWNOUT_DETECTOR 1` to avoid USB boot-loops.
 
 ---
 
@@ -82,11 +82,11 @@ Both **ESP32-1 (Land A)** and **ESP32-2 (Land B)** use identical pin assignments
 | **Modul 1** | Briefing & SMP | `xTaskCreatePinnedToCore()` separates networking (Core 0) from simulation/sensors (Core 1) |
 | **Modul 2** | Task Management | Priority hierarchy: Mesh/HTTP (3) > CityEngine/Sensors (2) > Supabase/BLE (1) |
 | **Modul 3** | Memory & Queue | `visionQueue`, `meshRxQueue`, `meshTxQueue`, `supabaseQueue`, plus PSRAM camera buffers |
-| **Modul 4** | Deadlock & Sync | `cityMutex` (`xSemaphoreCreateMutex()`) guards `CityState` with bounded 100–200 ms timeouts |
+| **Modul 4** | Deadlock & Sync | `cityMutex` (`xSemaphoreCreateMutex()`) guards `CityState`; `radioHeapMutex` + `netStackReady` serialize NimBLE & TLS |
 | **Modul 5** | Software Timer | Dynamic-period `xTimerCreate()` (`HourTick`: 60 s at `1×`, 10 s at `6×`, 5 s at `12×`) |
-| **Modul 6** | Bluetooth & BLE | `taskBleMayor` detects Mayor phone RSSI for `+10%` income multiplier |
+| **Modul 6** | Bluetooth & BLE | `NimBLEDevice` periodic scan (`taskBleMayor`) detects `MayorPhone` (`RSSI > -75 dBm`) for `+10%` income multiplier |
 | **Modul 7** | MQTT, HTTP & Wi-Fi | Wi-Fi STA + HTTP REST (`/api/vision`, `/api/state`, `/api/command`) + HTTPS to Supabase |
-| **Modul 8** | Power Management | `esp_wifi_set_ps(WIFI_PS_MAX_MODEM)` standby on ESP32-2 until Land B is unlocked |
+| **Modul 8** | Power Management | `setCpuFrequencyMhz(80)` standby on ESP32-2 while Land B is locked (`WIFI_PS_NONE` preserves mesh scan); scales to `240 MHz` on `UNLOCK_BLOCK_B` |
 | **Modul 9** | IoT Platform (Node-RED) | Node-RED serves Three.js 3D Web City (`/blockcity`) + Dashboard 2.0 (`/dashboard`) |
 | **Modul 10** | ESP-MESH | `AlteriomPainlessMesh` links ESP32-1 (Root) and ESP32-2 (Leaf) for Land B unlock & telemetry |
 
@@ -124,6 +124,6 @@ Both **ESP32-1 (Land A)** and **ESP32-2 (Land B)** use identical pin assignments
 
 | Environment | Target Board | RAM Used | Flash Used | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `block_a` | `nodemcu-32s` | `68,404 B` (**20.9%** of 320 KB) | `2,542,019 B` (**80.8%** of 3.0 MB app) | **SUCCESS** |
-| `block_b` | `nodemcu-32s` | `52,384 B` (**16.0%** of 320 KB) | `1,629,307 B` (**51.8%** of 3.0 MB app) | **SUCCESS** |
-| `esp32_cam` | `esp32cam` | `69,376 B` (**21.2%** of 320 KB) | `1,301,137 B` (**41.4%** of 3.0 MB app) | **SUCCESS** |
+| `block_a` (PR #1 NimBLE) | `nodemcu-32s` | `64,340 B` (**19.6%** of 320 KB) | `2,156,891 B` (**68.6%** of 3.0 MB app) | **SUCCESS** |
+| `block_b` | `nodemcu-32s` | `52,384 B` (**16.0%** of 320 KB) | `1,629,363 B` (**51.8%** of 3.0 MB app) | **SUCCESS** |
+| `esp32_cam` | `esp32cam` | `69,360 B` (**21.2%** of 320 KB) | `1,465,801 B` (**46.6%** of 3.0 MB app) | **SUCCESS** |

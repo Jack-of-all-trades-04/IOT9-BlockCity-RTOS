@@ -2,7 +2,7 @@
 
 **Project Title:** BlockCity RTOS: A Tangible Smart City Simulation Using ESP-MESH, Edge Vision, and Node-RED 3D Twin  
 **Repository:** [IOT9-BlockCity-RTOS](https://github.com/Jack-of-all-trades-04/IOT9-BlockCity-RTOS) (`PUBLIC`, branch `main`)  
-**Last Verified:** December 4, 2026
+**Last Verified:** December 5, 2026
 
 ---
 
@@ -10,14 +10,14 @@
 
 | Subsystem | Current Status | Hardware / Endpoint | Verification Evidence |
 | :--- | :--- | :--- | :--- |
-| **ESP32-1 (`block_a` — Land A Master)** | **Running PR #1 (`285c1f2`) Live** *(minor local IP-log patch ready to flash with `BOOT` button)* | `COM7` (CP210x) | Boots cleanly (`[HTTP] Master API listening on port 8080`, `BlockCityMesh` Ch 1 `10.31.57.1:5555`). Needs `"PCNA"` hotspot ON to get STA IP (currently `COM7` auto-reset requires holding `BOOT` button to re-flash). |
+| **ESP32-1 (`block_a` — Land A Master)** | **Live & Verified (PR #1 `285c1f2` + NimBLE)** | `COM7` / `192.168.137.116:8080` | RAM `19.6%` (`64,340 B`), Flash `68.6%` (`2,156,891 B`). Live `GET /api/state` confirmed `money=1000`, `blockBOnline=true`, `BlockCityMesh` Ch 1 (`10.31.57.1:5555`). |
 | **ESP32-2 (`block_b` — Land B Leaf)** | **Flashed & Verified Live** | `COM3` (CP210x) | RAM `16.0%` (`52,384 B`), Flash `51.8%` (`1,629,363 B`). Boots into `[LAND_B] LOCKED: Power-save standby (CPU 80MHz)`, auto-detects `BlockCityMesh` on Ch 1 with **0 scan errors**. |
-| **ESP32-CAM (`esp32_cam` — 7-Class FOMO)** | **Flashed & Verified Live** | `COM9` (CH340) | RAM `21.2%` (`69,360 B`), Flash `46.6%` (`1,465,297 B`). Boots cleanly (`OV2640 ready (PSRAM=YES, FreeHeap=248296)`). Live FOMO verified detections: `pabrik (0.98)`, `gedung (0.96)`, `rumah (0.94)`, `pltn (0.75)`, `sungai (0.67)`. |
-| **Edge Impulse FOMO Model** | **Trained & Embedded (`160×160` int8)** | `lib/Novanest-project-1_inferencing` | `Macro F1 = 0.793`, `non_background F1 = 0.779` (`Recall 81.5%`, `Precision 74.6%`), **`0` inter-class errors** across all 7 classes + `TwoFrameFilter`. |
-| **Node-RED 3D Web Twin & Dashboard 2.0** | **Deployed & Running Locally** | `http://localhost:1880/blockcity` & `/dashboard` | `GET /blockcity` (`HTTP 200`), `GET /dashboard/telemetry` (`HTTP 200`), `POST /api/cmd` verified (`BUY rumah` / `RESET`). Currently in Simulator fallback until laptop + ESPs join `"PCNA"`. |
+| **ESP32-CAM (`esp32_cam` — 7-Class FOMO)** | **Flashed & Verified Live (`200 ms` loop)** | `COM9` / `192.168.137.179` | RAM `21.2%` (`69,360 B`), Flash `46.6%` (`1,465,801 B`). Live `/detections` confirmed `hutan (0.61)`, `gedung (0.95)`, `pabrik (0.77)`, `rumah (0.86)` at `timingMs: 6489`, soft fill `25/255`, global `monitor_rts/dtr=0`. |
+| **Edge Impulse FOMO Model** | **`v3 (160×160 int8)` Trained (84/20 split)** | `raw_data/batch_2/` & `lib/Novanest-project-1_inferencing` | **v3 Winner:** `Macro F1 = 0.879`, `non_bg F1 = 0.864`, **`Recall = 93.7%`**, `0` cross-class errors (deploy v3 Arduino zip into `lib/` before final flash). |
+| **Node-RED 3D Web Twin & Dashboard 2.0** | **Deployed & Verified Live (`0.6 s` poll)** | `http://localhost:1880/blockcity` & `/dashboard` | `GET /blockcity` (`HTTP 200`), `GET /dashboard/telemetry` (`HTTP 200`), `POST /api/cmd` verified against ESP32-1 via `global.set('esp32Url')`. |
 | **Supabase PostgreSQL (v2 Schema)** | **Live & Verified** | `oxnijotqkrunpjbovpnm.supabase.co` | `GET /rest/v1/city_telemetry?limit=1` returned `HTTP 200 OK` (row `id: 1` present) with `sb_publishable_*` `apikey` auth + SQL `GRANT`s. |
 | **Host C++17 Unit Tests** | **Passing** | `test/test_city_logic.cpp` | **6 / 6 test suites passed** (7 buildings, `22×23` mapping, `TwoFrameFilter`, climate/blackout/anarchy penalties, monthly events). |
-| **Course Report `.docx`** | **Populated (needs team names/photos & PDF export)** | `docs/IOT9-BlockCity-RTOS_Report.docx` | `0` leftover `Lorem ipsum` placeholders; add student names/NPMs, schematic, and live photos, then export `.pdf`. |
+| **Course Report `.docx` + Photos** | **Completed & Illustrated (`0` placeholders)** | `docs/IOT9-BlockCity-RTOS_Report.docx` | Populated via `scripts/fill_report.py` with 4 engineering diagrams (`docs/figures/`), 7 tables, and all 5 physical hardware photos (`docs/Foto_Sisi_*.jpeg`); needs group names/NPMs and PDF export. |
 
 ---
 
@@ -127,4 +127,4 @@ Both **ESP32-1 (Land A)** and **ESP32-2 (Land B)** use identical pin assignments
    - Open `http://localhost:1880/` → double-click **"Set ESP32-1 URL"** → change to `http://<ESP32_1_IP>:8080` → **Deploy**.
    - Open **`http://localhost:1880/blockcity`** (confirm badge switches to **`ESP32-1 Live`**) and **`http://localhost:1880/dashboard`**.
 5. **Finalize Course Report PDF:**
-   - Add group member names/NPMs, schematic image, and live photos into `docs/IOT9-BlockCity-RTOS_Report.docx`, export `.pdf`, commit, and push (**never force push**).
+   - Fill group member names, student IDs (NPM), and class code in `docs/IOT9-BlockCity-RTOS_Report.docx` (already embedded with schematic, flowchart, FOMO v3 charts, and all 5 physical hardware photos), export `.pdf`, commit, and push (**never force push**).

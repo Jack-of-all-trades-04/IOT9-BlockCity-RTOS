@@ -5,6 +5,7 @@
 A FreeRTOS & IoT Physical–Digital Twin smart city built with **3× ESP32 nodes** (`ESP32-1` Land A Master, `ESP32-2` Land B Expansion, `ESP32-CAM` Overhead 7-Class FOMO Vision), per-land **DHT11** & **MQ-02** sensors, a **Node-RED + Three.js 3D Web City** (`http://localhost:1880/blockcity`), **Dashboard 2.0** charts (`/dashboard`), and **Supabase PostgreSQL**.
 
 - **Deep Technical Documentation:** [Full_Explanation.md](Full_Explanation.md)
+- **Technical Status & Live Bring-Up Manual:** [Full_Report.md](Full_Report.md)
 - **7-Class FOMO LEGO Training Guide:** [Train_Documentation.md](Train_Documentation.md)
 - **Node-RED 3D & Supabase Setup Guide:** [NodeRED_Supabase_Setup.md](NodeRED_Supabase_Setup.md)
 - **Final Report (`.docx`):** [docs/IOT9-BlockCity-RTOS_Report.docx](docs/IOT9-BlockCity-RTOS_Report.docx)
@@ -44,6 +45,18 @@ Real-world **DHT11** (temperature/humidity) and **MQ-02** (gas/smoke) sensors on
 └── Full_Explanation.md       # Complete system, RTOS, hardware & balancing reference
 ```
 
+### Hardware Schematic & Physical Prototype Photos
+
+![BlockCity RTOS Hardware Architecture & Schematic](docs/figures/fig2_hardware_schematic.png)
+
+| Top View (22x23 Grid & Overhead CAM) | Front View (DHT11 + MQ-02) |
+| :---: | :---: |
+| ![Top View](docs/figures/photos/Foto_Sisi_Atas.jpeg) | ![Front View](docs/figures/photos/Foto_Sisi_Depan.jpeg) |
+| **Right View (ESP32-1, MB102 & Divider)** | **Left View (ESP32-2 Expansion & Routing)** |
+| ![Right View](docs/figures/photos/Foto_Sisi_Kanan.jpeg) | ![Left View](docs/figures/photos/Foto_Sisi_Kiri.jpeg) |
+
+> Additional photos (`Foto_Sisi_Belakang.jpeg`, `Size_Each_Building_In_Grid.png`) and engineering diagrams are included in `docs/` and embedded inside [docs/IOT9-BlockCity-RTOS_Report.docx](docs/IOT9-BlockCity-RTOS_Report.docx).
+
 ### Quick Build & Launch
 1. Copy `include/secrets.h.example` to `include/secrets.h` and configure Wi-Fi, `MASTER_HTTP_HOST`, and Supabase `sb_publishable_...` key (see [NodeRED_Supabase_Setup.md](NodeRED_Supabase_Setup.md)).
 2. Flash firmware targets via PlatformIO:
@@ -69,11 +82,21 @@ Compiled with `g++ -std=c++17 -Wall -Wextra` — **6 / 6 test suites passed**:
 
 ### PlatformIO Firmware Compilation Results (`espressif32 @ 8.0.0`, `huge_app.csv`)
 
-| Target Environment | Board | RAM Usage | Flash Usage | Build Result |
+| Target Environment | Board | RAM Usage | Flash Usage | Build & Live Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `block_a` | `nodemcu-32s` | `68,404 B` (20.9%) | `2,542,019 B` (80.8%) | **SUCCESS** |
-| `block_b` | `nodemcu-32s` | `52,384 B` (16.0%) | `1,629,307 B` (51.8%) | **SUCCESS** |
-| `esp32_cam` | `esp32cam` | `69,376 B` (21.2%) | `1,301,137 B` (41.4%) | **SUCCESS** |
+| `block_a` (PR #1 NimBLE) | `nodemcu-32s` | `64,340 B` (19.6%) | `2,156,891 B` (68.6%) | **SUCCESS** (Live `:8080`, `blockBOnline=true`) |
+| `block_b` | `nodemcu-32s` | `52,384 B` (16.0%) | `1,629,363 B` (51.8%) | **SUCCESS** (Live `COM3`, Mesh Ch 1 auto-detect, `0` scan errors) |
+| `esp32_cam` | `esp32cam` | `69,360 B` (21.2%) | `1,465,801 B` (46.6%) | **SUCCESS** (Live `/detections`, `PSRAM=YES`) |
+
+### Edge Impulse FOMO int8 Validation Progression
+
+![FOMO Progression and Firmware Memory Footprint](docs/figures/fig4_testing_results.png)
+
+| Model Version | Input & Split | Non-BG P / R / F1 | Macro F1 | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `v1` (Baseline) | `160×160` (Initial) | `0.746 / 0.815 / 0.779` | `0.793` | `0` cross-class errors; lower `hutan`/`pltn` recall |
+| `v2` (Compact) | `96×96` (84 train / 20 test) | `0.823 / 0.849 / 0.836` | `0.860` | `0` cross-class errors; weaker on `pabrik` (`64.3%`) & `sungai` (`70.6%`) |
+| **`v3` (Recommended)** | **`160×160` (84 train / 20 test)** | **`0.802 / 0.937 / 0.864`** | **`0.879`** | **`90%–100%` recall across all 7 classes, `0` cross-class errors** |
 
 ---
 
@@ -88,7 +111,8 @@ Compiled with `g++ -std=c++17 -Wall -Wextra` — **6 / 6 test suites passed**:
 1. Espressif Systems, *ESP32 Technical Reference Manual*, v5.2, 2024. [Online]. Available: https://www.espressif.com/sites/default/files/documentation/esp32_technical_reference_manual_en.pdf
 2. FreeRTOS, *FreeRTOS Kernel Developer Guide — Task Management, Queues, Semaphores, and Software Timers*. [Online]. Available: https://www.freertos.org/Documentation/RTOS_book.html
 3. Alteriom / painlessMesh Contributors, *AlteriomPainlessMesh Library v2.1.1*. [Online]. Available: https://github.com/Alteriom/painlessMesh
-4. Edge Impulse, *FOMO: Object Detection for Constrained Devices*. [Online]. Available: https://docs.edgeimpulse.com/docs/edge-impulse-studio/learning-blocks/object-detection/fomo-object-detection-for-constrained-devices
-5. OpenJS Foundation & FlowFuse, *Node-RED & Dashboard 2.0 Documentation*. [Online]. Available: https://dashboard.flowfuse.com/
-6. Three.js Contributors, *Three.js 3D WebGL Library Documentation*. [Online]. Available: https://threejs.org/docs/
-7. Supabase Inc., *Supabase PostgREST API & Row Level Security Documentation*. [Online]. Available: https://supabase.com/docs
+4. H. O'Connor et al., *NimBLE-Arduino: Lightweight Bluetooth Low Energy Stack for ESP32 (v2.3.0)*. [Online]. Available: https://github.com/h2zero/NimBLE-Arduino
+5. Edge Impulse, *FOMO: Object Detection for Constrained Devices*. [Online]. Available: https://docs.edgeimpulse.com/docs/edge-impulse-studio/learning-blocks/object-detection/fomo-object-detection-for-constrained-devices
+6. OpenJS Foundation & FlowFuse, *Node-RED & Dashboard 2.0 Documentation*. [Online]. Available: https://dashboard.flowfuse.com/
+7. Three.js Contributors, *Three.js 3D WebGL Library Documentation*. [Online]. Available: https://threejs.org/docs/
+8. Supabase Inc., *Supabase PostgREST API & Row Level Security Documentation*. [Online]. Available: https://supabase.com/docs
