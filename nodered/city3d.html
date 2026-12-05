@@ -171,6 +171,7 @@
       <div class="sensor-row"><span>DHT11 Temp:</span><strong id="lb-temp">-- °C</strong></div>
       <div class="sensor-row"><span>DHT11 Humidity:</span><strong id="lb-hum">-- %</strong></div>
       <div class="sensor-row"><span>MQ-02 Gas (ADC1):</span><strong id="lb-mq">--</strong></div>
+      <div style="font-size:10px;color:#94a3b8;margin-top:4px;">MQ-02 0–4095 ADC: 0–599 Clean • 600–1199 Mod • 1200–2499 High • 2500+ Danger</div>
     </div>
     <div class="card">
       <h3>Monthly Event & Conditions</h3>
@@ -411,17 +412,28 @@
       btnB.disabled = !!state.blockBUnlocked;
       btnB.textContent = state.blockBUnlocked ? 'Land B Unlocked' : 'Unlock Land B (Rp 1,500)';
 
+      function mqStatusText(raw, pol, locked) {
+        if (raw === undefined) return '--';
+        if (locked) return `${raw} ADC • Standby (Locked)`;
+        const r = Math.round(raw);
+        let lvl = 'Clean';
+        if (r >= 2500) lvl = 'Danger';
+        else if (r >= 1200) lvl = 'High';
+        else if (r >= 600) lvl = 'Mod';
+        return `${r} ADC • ${lvl} (Pol ${Number(pol || 0).toFixed(1)})`;
+      }
+
       // Sensors
       const la = state.landA || {};
       const lb = state.landB || {};
       document.getElementById('la-temp').textContent = la.temp !== undefined ? `${la.temp.toFixed(1)} °C` : '--';
       document.getElementById('la-hum').textContent = la.hum !== undefined ? `${la.hum.toFixed(0)} %` : '--';
-      document.getElementById('la-mq').textContent = la.mqRaw !== undefined ? `${la.mqRaw} (pol ${Number(la.mqPol || 0).toFixed(1)})` : '--';
+      document.getElementById('la-mq').textContent = mqStatusText(la.mqRaw, la.mqPol, false);
 
       document.getElementById('lb-status').textContent = state.blockBUnlocked ? (state.blockBOnline ? 'Online (Mesh)' : 'Unlocked (Waiting)') : 'Locked (Standby)';
       document.getElementById('lb-temp').textContent = lb.temp !== undefined ? `${lb.temp.toFixed(1)} °C` : '--';
       document.getElementById('lb-hum').textContent = lb.hum !== undefined ? `${lb.hum.toFixed(0)} %` : '--';
-      document.getElementById('lb-mq').textContent = lb.mqRaw !== undefined ? `${lb.mqRaw} (pol ${Number(lb.mqPol || 0).toFixed(1)})` : '--';
+      document.getElementById('lb-mq').textContent = mqStatusText(lb.mqRaw, lb.mqPol, !state.blockBUnlocked);
 
       document.getElementById('ev-name').textContent = state.activeEvent || 'Normal';
       document.getElementById('ev-count').textContent = `${state.eventsThisMonth || 0} / 3`;
