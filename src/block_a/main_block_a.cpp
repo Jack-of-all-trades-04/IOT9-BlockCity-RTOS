@@ -65,6 +65,48 @@ static Preferences prefs;
 static CityState cityState;
 
 // ============================================================================
+// External 24h Sun LEDs (Blue/White GPIO25 Day + Orange/Yellow GPIO26 Night)
+// ============================================================================
+static void updateSunLeds(uint8_t gameHour) {
+#if ENABLE_SUN_LEDS
+    uint8_t dayDuty = 0;
+    uint8_t nightDuty = 0;
+    if (gameHour >= 7 && gameHour <= 16) {
+        dayDuty = 55;     // Soft daytime cap to minimize ESP32-CAM glare
+        nightDuty = 0;
+    } else if (gameHour == 6 || gameHour == 17) {
+        dayDuty = 25;     // Dawn / dusk transition
+        nightDuty = 180;
+    } else {
+        dayDuty = 0;
+        nightDuty = 255;  // Full vibrance warm night glow
+    }
+    ledcWrite(PIN_LED_WHITE, dayDuty);
+    ledcWrite(PIN_LED_YELLOW, nightDuty);
+#else
+    (void)gameHour;
+#endif
+}
+
+static void initSunLedsWithBootTest() {
+#if ENABLE_SUN_LEDS
+    ledcAttach(PIN_LED_WHITE, PWM_FREQ_HZ, PWM_RES_BITS);
+    ledcAttach(PIN_LED_YELLOW, PWM_FREQ_HZ, PWM_RES_BITS);
+    Serial.println("[LED_A] Self-test: GPIO25 (White/Blue) -> GPIO26 (Yellow/Orange)");
+    ledcWrite(PIN_LED_WHITE, 60);
+    ledcWrite(PIN_LED_YELLOW, 0);
+    delay(650);
+    ledcWrite(PIN_LED_WHITE, 0);
+    ledcWrite(PIN_LED_YELLOW, 255);
+    delay(650);
+    ledcWrite(PIN_LED_YELLOW, 0);
+#else
+    pinMode(25, OUTPUT); digitalWrite(25, LOW);
+    pinMode(26, OUTPUT); digitalWrite(26, LOW);
+#endif
+}
+
+// ============================================================================
 // NVS Flash Persistence
 // ============================================================================
 static void saveStateToNvs(const CityState& s) {
@@ -210,16 +252,28 @@ static String buildStateJson() {
 
     JsonObject la = doc["landA"].to<JsonObject>();
     la["temp"] = snap.landA.tempC;
+    la["realTemp"] = snap.landA.realTempC;
+    la["virtualTemp"] = snap.landA.virtualTempC;
     la["hum"] = snap.landA.humPct;
+    la["realHum"] = snap.landA.realHumPct;
+    la["virtualHum"] = snap.landA.virtualHumPct;
     la["mqRaw"] = snap.landA.mqRaw;
     la["mqPol"] = snap.landA.mqPollution;
+    la["realPol"] = snap.landA.realMqPollution;
+    la["virtualPol"] = snap.landA.virtualPollution;
     la["valid"] = snap.landA.valid;
 
     JsonObject lb = doc["landB"].to<JsonObject>();
     lb["temp"] = snap.landB.tempC;
+    lb["realTemp"] = snap.landB.realTempC;
+    lb["virtualTemp"] = snap.landB.virtualTempC;
     lb["hum"] = snap.landB.humPct;
+    lb["realHum"] = snap.landB.realHumPct;
+    lb["virtualHum"] = snap.landB.virtualHumPct;
     lb["mqRaw"] = snap.landB.mqRaw;
     lb["mqPol"] = snap.landB.mqPollution;
+    lb["realPol"] = snap.landB.realMqPollution;
+    lb["virtualPol"] = snap.landB.virtualPollution;
     lb["valid"] = snap.landB.valid;
 
     JsonObject perm = doc["pendingPermits"].to<JsonObject>();
@@ -375,6 +429,8 @@ static void handleApiCommand() {
     const char* cmd = doc["cmd"] | "";
     bool triggerUnlockMesh = false;
     bool triggerResetMesh = false;
+    bool syncTimeMesh = false;
+    uint8_t syncedHour = 8;
     uint32_t newPeriodMs = 0;
 
     if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
@@ -392,6 +448,7 @@ static void handleApiCommand() {
         } else if (strCaseEq(cmd, "UNLOCK_B")) {
             if (purchaseLandB(cityState)) {
                 triggerUnlockMesh = true;
+                syncTimeMesh = true;
                 enqueueSupabaseEvent(0, 12, "land_b", "LAND_B_UNLOCKED",
                                      cityState.money, cityState.lastAlert);
             }
@@ -408,9 +465,11 @@ static void handleApiCommand() {
             triggerRandomEvent(cityState, millis());
         } else if (strCaseEq(cmd, "STEP_HOUR")) {
             runHourlyTick(cityState);
+            syncTimeMesh = true;
         } else if (strCaseEq(cmd, "RESET")) {
             initCityState(cityState);
             triggerResetMesh = true;
+            syncTimeMesh = true;
             newPeriodMs = BASE_GAME_HOUR_MS;
         } else if (strCaseEq(cmd, "SIM_PLACE")) {
             // Helper for testing placement directly from 3D Web UI without physical CAM
@@ -430,8 +489,19 @@ static void handleApiCommand() {
             }
             reconcileVisionFrame(cityState, vf.objs, vf.count);
         }
+        syncedHour = cityState.gameHour;
         saveStateToNvs(cityState);
         xSemaphoreGive(cityMutex);
+    }
+
+    if (syncTimeMesh) {
+        updateSunLeds(syncedHour);
+        JsonDocument tm;
+        tm["cmd"] = CMD_SYNC_TIME;
+        tm["hour"] = syncedHour;
+        char tbuf[64];
+        serializeJson(tm, tbuf, sizeof(tbuf));
+        enqueueMeshBroadcast(tbuf);
     }
 
     if (newPeriodMs > 0 && hourTimer) {
@@ -526,6 +596,8 @@ static void taskCityEngine(void* pv) {
 
     for (;;) {
         bool unlockSyncNeeded = false;
+        bool helloTimeSync = false;
+        uint8_t curHour = 8;
 
         // 1. Reconcile incoming ESP32-CAM 22x23 object frames [MODUL 3]
         while (xQueueReceive(visionQueue, &vFrame, 0) == pdTRUE) {
@@ -543,6 +615,8 @@ static void taskCityEngine(void* pv) {
                 if (strcmp(cmd, CMD_HELLO_EXPANSION) == 0) {
                     if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
                         cityState.isBlockBOnline = true;
+                        helloTimeSync = true;
+                        curHour = cityState.gameHour;
                         if (cityState.isBlockBUnlocked) {
                             unlockSyncNeeded = true;
                         }
@@ -551,11 +625,12 @@ static void taskCityEngine(void* pv) {
                 } else if (strcmp(cmd, CMD_TELEMETRY_B) == 0) {
                     if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
                         cityState.isBlockBOnline = true;
-                        cityState.landB.tempC  = doc["temp"] | cityState.landB.tempC;
-                        cityState.landB.humPct = doc["hum"] | cityState.landB.humPct;
-                        cityState.landB.mqRaw  = doc["mqRaw"] | cityState.landB.mqRaw;
-                        cityState.landB.mqPollution = doc["mqPol"] | cityState.landB.mqPollution;
-                        cityState.landB.valid  = true;
+                        float rt = doc["temp"] | cityState.landB.realTempC;
+                        float rh = doc["hum"] | cityState.landB.realHumPct;
+                        uint16_t rmq = doc["mqRaw"] | cityState.landB.mqRaw;
+                        float rpol = doc["mqPol"] | cityState.landB.realMqPollution;
+                        updateLandSensorRaw(cityState.landB, rt, rh, rmq, rpol, true);
+                        updateFusedLandTelemetry(cityState);
                         xSemaphoreGive(cityMutex);
                     }
                 }
@@ -569,6 +644,14 @@ static void taskCityEngine(void* pv) {
             serializeJson(m, buf, sizeof(buf));
             enqueueMeshBroadcast(buf);
         }
+        if (helloTimeSync) {
+            JsonDocument tm;
+            tm["cmd"] = CMD_SYNC_TIME;
+            tm["hour"] = curHour;
+            char tbuf[64];
+            serializeJson(tm, tbuf, sizeof(tbuf));
+            enqueueMeshBroadcast(tbuf);
+        }
 
         // 3. Process Hourly Simulation Tick [MODUL 5]
         if (xSemaphoreTake(hourTickSemaphore, 0) == pdTRUE) {
@@ -581,6 +664,15 @@ static void taskCityEngine(void* pv) {
             }
 
             digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));
+            updateSunLeds(snap.gameHour);
+            {
+                JsonDocument tm;
+                tm["cmd"] = CMD_SYNC_TIME;
+                tm["hour"] = snap.gameHour;
+                char tbuf[64];
+                serializeJson(tm, tbuf, sizeof(tbuf));
+                enqueueMeshBroadcast(tbuf);
+            }
             enqueueSupabaseTelemetry(snap);
 
             Serial.printf("[M%u D%u %02u:00] Rp%ld (%+ld) Pop=%d/%d Hap=%.0f Pol=%.1f E=%d/%d\n",
@@ -624,11 +716,10 @@ static void taskSensorLandA(void* pv) {
         float mqPol = (mqRaw / 4095.0f) * 120.0f; // MQ-02 0..120 baseline pollution
 
         if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-            if (!isnan(t)) cityState.landA.tempC = t;
-            if (!isnan(h)) cityState.landA.humPct = h;
-            cityState.landA.mqRaw = mqRaw;
-            cityState.landA.mqPollution = mqPol;
-            cityState.landA.valid = true;
+            float rt = isnan(t) ? cityState.landA.realTempC : t;
+            float rh = isnan(h) ? cityState.landA.realHumPct : h;
+            updateLandSensorRaw(cityState.landA, rt, rh, mqRaw, mqPol, true);
+            updateFusedLandTelemetry(cityState);
             xSemaphoreGive(cityMutex);
         }
 
@@ -707,14 +798,12 @@ void setup() {
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     digitalWrite(PIN_STATUS_LED, HIGH);
-#if !ENABLE_SUN_LEDS
-    // Keep postponed wired external LED drivers pulled LOW so they cannot float ON
-    pinMode(25, OUTPUT); digitalWrite(25, LOW);
-    pinMode(26, OUTPUT); digitalWrite(26, LOW);
-#endif
+    initSunLedsWithBootTest();
 
     initCityState(cityState);
     loadStateFromNvs(cityState);
+    updateFusedLandTelemetry(cityState);
+    updateSunLeds(cityState.gameHour);
 
     cityMutex = xSemaphoreCreateMutex();
     radioHeapMutex = xSemaphoreCreateMutex();

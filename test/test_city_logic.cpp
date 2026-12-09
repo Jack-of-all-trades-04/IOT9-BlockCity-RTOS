@@ -182,6 +182,29 @@ static void testBoardMapperAndDeduplication() {
     assert(tf.filter(out, n, filtered, MAX_BUILDINGS) == 2);
 }
 
+static void testRealPlusVirtualAveragingAndCooling() {
+    CityState s;
+    initCityState(s);
+    s.money = 2000;
+    updateLandSensorRaw(s.landA, 30.0f, 60.0f, 100, 10.0f, true);
+    updateFusedLandTelemetry(s);
+    assert(fabsf(s.landA.tempC - 30.0f) < 0.01f);
+
+    // Place Sungai (-4.0C virtual, +6% hum) + Hutan (-5.0C virtual, +8% hum) on Land A
+    assert(purchaseBuildingPermit(s, BLDG_SUNGAI) == true);
+    assert(purchaseBuildingPermit(s, BLDG_HUTAN) == true);
+    VisionDetection cool[2] = {
+        {BLDG_SUNGAI, 4, 4, 0.90f},
+        {BLDG_HUTAN, 10, 5, 0.90f}
+    };
+    reconcileVisionFrame(s, cool, 2);
+    // Real = 30.0C, Virtual = 30 - 9 = 21.0C -> Avg = 25.5C; Hum Real=60, Virtual=74 -> Avg=67%
+    assert(fabsf(s.landA.realTempC - 30.0f) < 0.01f);
+    assert(fabsf(s.landA.virtualTempC - 21.0f) < 0.01f);
+    assert(fabsf(s.landA.tempC - 25.5f) < 0.01f);
+    assert(fabsf(s.landA.humPct - 67.0f) < 0.01f);
+}
+
 int main() {
     RUN_TEST(testInitialStateAnd7Specs);
     RUN_TEST(testPermitsRequirementsAndVisionReconciliation);
@@ -189,6 +212,7 @@ int main() {
     RUN_TEST(testDht11ClimateAndAnarchyPenalties);
     RUN_TEST(testLandBUnlockDailyPopAndMonthlyEvents);
     RUN_TEST(testBoardMapperAndDeduplication);
+    RUN_TEST(testRealPlusVirtualAveragingAndCooling);
 
     printf("\nAll %d unit tests passed!\n", testsPassed);
     return 0;

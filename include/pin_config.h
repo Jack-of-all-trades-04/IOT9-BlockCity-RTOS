@@ -6,8 +6,8 @@
 // Sensors: DHT11 + MQ-02 Gas ONLY (LDR removed; external Sun LEDs postponed)
 // ============================================================================
 
-// Postponed external Sun/Streetlamp LEDs (0 = disabled; 3D Web renders Day/Night)
-#define ENABLE_SUN_LEDS 0
+// External 24-Hour Day (Blue/White GPIO25) & Night (Orange/Yellow GPIO26) Sun LEDs
+#define ENABLE_SUN_LEDS 1
 
 // --- Land A (ESP32-1) & Land B (ESP32-2) Per-Land Pins ---
 // IMPORTANT: Analog inputs MUST use ADC1 (GPIO 32-39).

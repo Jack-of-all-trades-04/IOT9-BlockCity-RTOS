@@ -49,6 +49,13 @@ struct LandTelemetry {
     uint16_t mqRaw;
     float mqPollution;
     bool valid;
+    float realTempC;
+    float realHumPct;
+    float realMqPollution;
+    float virtualTempC;
+    float virtualHumPct;
+    float virtualPollution;
+    bool rawInitialized;
 };
 
 struct CityState {
@@ -170,6 +177,69 @@ inline void recomputeCapacityAndStats(CityState& s) {
     if (s.population < 0) s.population = 0;
 }
 
+inline float clampFloat(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+inline void updateLandSensorRaw(LandTelemetry& land, float tempC, float humPct,
+                                uint16_t mqRaw, float mqPol, bool markValid = true) {
+    land.realTempC = tempC;
+    land.realHumPct = humPct;
+    land.mqRaw = mqRaw;
+    land.realMqPollution = mqPol;
+    land.rawInitialized = true;
+    land.valid = markValid;
+}
+
+inline void updateFusedLandTelemetry(CityState& s) {
+    float tOffA = 0.0f, hOffA = 0.0f, pOffA = 0.0f;
+    float tOffB = 0.0f, hOffB = 0.0f, pOffB = 0.0f;
+
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        const PlacedBuilding& b = s.buildings[i];
+        if (b.status != BSTATUS_ACTIVE) continue;
+
+        float dt = 0.0f, dh = 0.0f, dp = 0.0f;
+        switch (b.type) {
+            case BLDG_SUNGAI: dt = -4.0f; dh =  6.0f; dp = -6.0f;  break;
+            case BLDG_HUTAN:  dt = -5.0f; dh =  8.0f; dp = -10.0f; break;
+            case BLDG_PABRIK: dt =  6.0f; dh = -4.0f; dp =  20.0f; break;
+            case BLDG_PLTN:   dt =  2.0f; dh =  0.0f; dp =  2.0f;  break;
+            case BLDG_GEDUNG: dt =  2.0f; dh =  0.0f; dp =  3.0f;  break;
+            case BLDG_RUMAH:  dt =  1.0f; dh =  0.0f; dp =  0.0f;  break;
+            default: break;
+        }
+        if (b.gy <= LAND_A_MAX_ROW) {
+            tOffA += dt; hOffA += dh; pOffA += dp;
+        } else {
+            tOffB += dt; hOffB += dh; pOffB += dp;
+        }
+    }
+
+    float evtTemp = (s.activeEvent == EVT_HEATWAVE) ? 4.0f : 0.0f;
+    float evtPol  = (s.activeEvent == EVT_SMOG)     ? 25.0f : 0.0f;
+
+    auto fuseOne = [&](LandTelemetry& land, float tOff, float hOff, float pOff) {
+        if (!land.rawInitialized) {
+            land.realTempC = land.tempC;
+            land.realHumPct = land.humPct;
+            land.realMqPollution = land.mqPollution;
+            land.rawInitialized = true;
+        }
+        land.virtualTempC     = clampFloat(land.realTempC + tOff + evtTemp, 15.0f, 45.0f);
+        land.virtualHumPct    = clampFloat(land.realHumPct + hOff, 20.0f, 95.0f);
+        land.virtualPollution = clampFloat(land.realMqPollution + pOff + evtPol, 0.0f, 120.0f);
+
+        // Average = (Real + Virtual) / 2
+        land.tempC       = (land.realTempC + land.virtualTempC) * 0.5f;
+        land.humPct      = (land.realHumPct + land.virtualHumPct) * 0.5f;
+        land.mqPollution = (land.realMqPollution + land.virtualPollution) * 0.5f;
+    };
+
+    fuseOne(s.landA, tOffA, hOffA, pOffA);
+    fuseOne(s.landB, tOffB, hOffB, pOffB);
+}
+
 inline void initCityState(CityState& s) {
     memset(&s, 0, sizeof(CityState));
     s.money = STARTER_MONEY;
@@ -182,8 +252,9 @@ inline void initCityState(CityState& s) {
     s.gameHour = 8; // Start morning 08:00
     s.speedMultiplier = 1;
     s.nextBuildingId = 1;
-    s.landA = {27.5f, 60.0f, 350, 10.0f, false};
-    s.landB = {27.5f, 60.0f, 350, 10.0f, false};
+    updateLandSensorRaw(s.landA, 27.5f, 60.0f, 350, 10.0f, false);
+    updateLandSensorRaw(s.landB, 27.5f, 60.0f, 350, 10.0f, false);
+    updateFusedLandTelemetry(s);
     setCityAlert(s, "BlockCity RTOS ready. Starter Rp1.000, Pop 10. Land B locked.");
 }
 
@@ -271,6 +342,7 @@ inline bool sellBuildingById(CityState& s, uint16_t id) {
             snprintf(buf, sizeof(buf), "Menjual %s #%u (+Rp%ld). Angkat LEGO dari grid (%u,%u).",
                      name, static_cast<unsigned>(id), static_cast<long>(refund), b.gx, b.gy);
             setCityAlert(s, buf);
+            updateFusedLandTelemetry(s);
             return true;
         }
     }
@@ -370,6 +442,7 @@ inline int reconcileVisionFrame(CityState& s, const VisionDetection* objs, int c
         }
     }
 
+    updateFusedLandTelemetry(s);
     return changes;
 }
 
@@ -447,6 +520,7 @@ inline void triggerRandomEvent(CityState& s, uint32_t seed) {
     char buf[160];
     snprintf(buf, sizeof(buf), "Event Acak: %s!", randomEventToName(ev));
     setCityAlert(s, buf);
+    updateFusedLandTelemetry(s);
 }
 
 inline void runHourlyTick(CityState& s) {
@@ -476,7 +550,8 @@ inline void runHourlyTick(CityState& s) {
         }
     }
 
-    // 3. Evaluate DHT11 Climate
+    // 3. Recompute Real + Virtual averaged land telemetry and evaluate DHT11 Climate
+    updateFusedLandTelemetry(s);
     float climateHapDelta = 0.0f;
     int16_t climateMort = 0;
     float energyFactor = 1.0f;

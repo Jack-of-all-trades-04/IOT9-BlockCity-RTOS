@@ -426,13 +426,27 @@
       // Sensors
       const la = state.landA || {};
       const lb = state.landB || {};
-      document.getElementById('la-temp').textContent = la.temp !== undefined ? `${la.temp.toFixed(1)} °C` : '--';
-      document.getElementById('la-hum').textContent = la.hum !== undefined ? `${la.hum.toFixed(0)} %` : '--';
+      function fmtTemp(o) {
+        if (o.temp === undefined) return '--';
+        if (o.realTemp !== undefined && o.virtualTemp !== undefined) {
+          return `${o.temp.toFixed(1)} °C (R:${o.realTemp.toFixed(1)} / V:${o.virtualTemp.toFixed(1)})`;
+        }
+        return `${o.temp.toFixed(1)} °C`;
+      }
+      function fmtHum(o) {
+        if (o.hum === undefined) return '--';
+        if (o.realHum !== undefined && o.virtualHum !== undefined) {
+          return `${o.hum.toFixed(0)} % (R:${o.realHum.toFixed(0)} / V:${o.virtualHum.toFixed(0)})`;
+        }
+        return `${o.hum.toFixed(0)} %`;
+      }
+      document.getElementById('la-temp').textContent = fmtTemp(la);
+      document.getElementById('la-hum').textContent = fmtHum(la);
       document.getElementById('la-mq').textContent = mqStatusText(la.mqRaw, la.mqPol, false);
 
       document.getElementById('lb-status').textContent = state.blockBUnlocked ? (state.blockBOnline ? 'Online (Mesh)' : 'Unlocked (Waiting)') : 'Locked (Standby)';
-      document.getElementById('lb-temp').textContent = lb.temp !== undefined ? `${lb.temp.toFixed(1)} °C` : '--';
-      document.getElementById('lb-hum').textContent = lb.hum !== undefined ? `${lb.hum.toFixed(0)} %` : '--';
+      document.getElementById('lb-temp').textContent = fmtTemp(lb);
+      document.getElementById('lb-hum').textContent = fmtHum(lb);
       document.getElementById('lb-mq').textContent = mqStatusText(lb.mqRaw, lb.mqPol, !state.blockBUnlocked);
 
       document.getElementById('ev-name').textContent = state.activeEvent || 'Normal';

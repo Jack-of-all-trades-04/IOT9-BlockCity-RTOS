@@ -22,6 +22,46 @@ static DHT dhtLandB(PIN_DHT, DHT11);
 static Preferences prefs;
 
 static volatile bool isLandBUnlocked = false;
+static volatile uint8_t currentGameHour = 8;
+
+static void updateSunLedsB(uint8_t gameHour) {
+#if ENABLE_SUN_LEDS
+    uint8_t dayDuty = 0;
+    uint8_t nightDuty = 0;
+    if (gameHour >= 7 && gameHour <= 16) {
+        dayDuty = 55;
+        nightDuty = 0;
+    } else if (gameHour == 6 || gameHour == 17) {
+        dayDuty = 25;
+        nightDuty = 180;
+    } else {
+        dayDuty = 0;
+        nightDuty = 255;
+    }
+    ledcWrite(PIN_LED_WHITE, dayDuty);
+    ledcWrite(PIN_LED_YELLOW, nightDuty);
+#else
+    (void)gameHour;
+#endif
+}
+
+static void initSunLedsBWithBootTest() {
+#if ENABLE_SUN_LEDS
+    ledcAttach(PIN_LED_WHITE, PWM_FREQ_HZ, PWM_RES_BITS);
+    ledcAttach(PIN_LED_YELLOW, PWM_FREQ_HZ, PWM_RES_BITS);
+    Serial.println("[LED_B] Self-test: GPIO25 (White/Blue) -> GPIO26 (Yellow/Orange)");
+    ledcWrite(PIN_LED_WHITE, 60);
+    ledcWrite(PIN_LED_YELLOW, 0);
+    delay(650);
+    ledcWrite(PIN_LED_WHITE, 0);
+    ledcWrite(PIN_LED_YELLOW, 255);
+    delay(650);
+    ledcWrite(PIN_LED_YELLOW, 0);
+#else
+    pinMode(25, OUTPUT); digitalWrite(25, LOW);
+    pinMode(26, OUTPUT); digitalWrite(26, LOW);
+#endif
+}
 
 static void saveUnlockState(bool unlocked) {
     prefs.begin("blockcity2_b", false);
@@ -98,6 +138,10 @@ static void taskMeshLeaf(void* pv) {
                 xSemaphoreGive(stateMutex);
             }
             applyPowerProfile(false);
+        } else if (strcmp(cmd, CMD_SYNC_TIME) == 0) {
+            uint8_t hr = doc["hour"] | 8;
+            currentGameHour = hr;
+            updateSunLedsB(hr);
         }
     });
 
@@ -189,11 +233,8 @@ void setup() {
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     pinMode(PIN_WAKE_BTN, INPUT_PULLUP);
-#if !ENABLE_SUN_LEDS
-    // Keep postponed wired external LED drivers pulled LOW so they cannot float ON
-    pinMode(25, OUTPUT); digitalWrite(25, LOW);
-    pinMode(26, OUTPUT); digitalWrite(26, LOW);
-#endif
+    initSunLedsBWithBootTest();
+    updateSunLedsB(currentGameHour);
 
     stateMutex = xSemaphoreCreateMutex();
     isLandBUnlocked = loadUnlockState();
