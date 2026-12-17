@@ -130,7 +130,7 @@
     "name": "UDP Discover ESP32-1 (4210)",
     "iface": "",
     "port": "4210",
-    "ipv": "ipv4",
+    "ipv": "udp4",
     "multicast": "false",
     "group": "",
     "datatype": "utf8",
